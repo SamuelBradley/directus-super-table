@@ -248,6 +248,7 @@
 <script lang="ts" setup>
 import { computed, onBeforeMount, markRaw, ref } from 'vue';
 import type { Field, Item } from '@directus/types';
+import { get } from '@directus/utils';
 import { useStores } from '@directus/extensions-sdk';
 import InlineEditPopover from './InlineEditPopover.vue';
 import BooleanToggleCell from './CellRenderers/BooleanToggleCell.vue';
@@ -415,7 +416,7 @@ const displayValue = computed(() => {
       fieldLanguage.value ?? resolveUserLanguage(userStore),
       props.languageCodeField || 'languages_code',
       props.columnDisplays?.[storageKey.value]?.template,
-      (row, template) => stripHtml(renderTemplate(row, template))
+      (row, template) => stripHtml(renderTemplate(row, template, actualFieldKey.value))
     );
   }
 
@@ -477,23 +478,25 @@ const displayValue = computed(() => {
       if (valueForTemplate.length === 0) return '—';
       return valueForTemplate
         .map((item: any) =>
-          item && typeof item === 'object' ? renderTemplate(item, template as string) : String(item)
+          item && typeof item === 'object'
+            ? renderTemplate(item, template as string, props.fieldKey)
+            : String(item)
         )
         .filter((s) => s && s !== '—')
         .join(', ');
     }
 
     if (valueForTemplate && typeof valueForTemplate === 'object') {
-      return renderTemplate(valueForTemplate, template);
+      return renderTemplate(valueForTemplate, template, props.fieldKey);
     }
 
     if (valueForTemplate !== undefined && valueForTemplate !== null) {
-      return renderTemplate(valueForTemplate, template);
+      return renderTemplate(valueForTemplate, template, props.fieldKey);
     }
 
     const cachedValue = relationalCache.value[props.fieldKey];
     if (cachedValue) {
-      return renderTemplate(cachedValue, template);
+      return renderTemplate(cachedValue, template, props.fieldKey);
     }
 
     // No data available
@@ -785,7 +788,7 @@ function getInterfaceType() {
 }
 
 // Manual Template Rendering - Production Fix for render-display issue
-function renderTemplate(value: any, template: string): string {
+function renderTemplate(value: any, template: string, relationFieldKey?: string): string {
   if (!template || template === null || template === undefined) {
     // No template - return formatted value
     return value != null ? String(value) : '—';
@@ -795,22 +798,36 @@ function renderTemplate(value: any, template: string): string {
     return '—';
   }
 
-  // Handle object values for related fields
+  // Handle object values for related fields. Templates are relative to the
+  // related object, but accept the relation field as an optional prefix too
+  // (for example, both {{type.label}} and {{parent.type.label}}).
   if (typeof value === 'object' && value !== null) {
-    let result = template;
+    return template.replace(/\{\{\s*([^}]+?)\s*\}\}/g, (_match, rawToken: string) => {
+      const token = rawToken.trim();
+      let fieldValue = getNestedValue(value, token);
 
-    // Replace template variables with actual values
-    Object.keys(value).forEach((key) => {
-      const regex = new RegExp(`\\{\\{\\s*${key}\\s*\\}\\}`, 'g');
-      const fieldValue = value[key];
-      result = result.replace(regex, fieldValue != null ? String(fieldValue) : '');
+      if (
+        fieldValue === undefined &&
+        relationFieldKey &&
+        token.startsWith(`${relationFieldKey}.`)
+      ) {
+        fieldValue = getNestedValue(value, token.slice(relationFieldKey.length + 1));
+      }
+
+      return fieldValue != null ? String(fieldValue) : '';
     });
-
-    return result;
   }
 
   // Handle simple values - replace all template vars with the same value
   return template.replace(/\{\{.*?\}\}/g, String(value));
+}
+
+function getNestedValue(value: any, path: string): any {
+  const cleanedPath = path
+    .split('.')
+    .filter((segment) => !segment.startsWith('$'))
+    .join('.');
+  return get(value, cleanedPath);
 }
 
 function formatUserDisplay(value: any): string {

@@ -326,16 +326,35 @@ export function expandTokensThroughRelation(
 
   const expanded: string[] = [];
   for (const tok of tokens) {
-    // Every segment is walked against the related collection; an invalid deep
-    // leaf would otherwise reach the API, 403, and blank the whole view.
-    const validation = validateDeepPath(target, tok, fieldsStore, describeHop);
-    if (!validation.valid) {
+    // Templates are normally relative to the related value (e.g. {{label}}),
+    // but the field picker and existing layouts may also persist the relation
+    // field as a prefix (e.g. {{type.label}} for the `type` column). Try the
+    // token as written first so a legitimate target-side path keeps its
+    // meaning, then fall back to the relation-relative form.
+    const candidates = tok.startsWith(`${fieldKey}.`)
+      ? [tok, tok.slice(fieldKey.length + 1)]
+      : [tok];
+    let validToken: string | null = null;
+    let validationReason: string | undefined;
+
+    for (const candidate of candidates) {
+      // Every segment is walked against the related collection; an invalid deep
+      // leaf would otherwise reach the API, 403, and blank the whole view.
+      const validation = validateDeepPath(target, candidate, fieldsStore, describeHop);
+      if (validation.valid) {
+        validToken = candidate;
+        break;
+      }
+      validationReason ??= validation.reason;
+    }
+
+    if (!validToken) {
       warnOnce(
-        `[super-layout-table] Dropped template field "${tok}" (relation target "${target}": ${validation.reason})`
+        `[super-layout-table] Dropped template field "${tok}" (relation target "${target}": ${validationReason})`
       );
       continue;
     }
-    expanded.push(`${fieldKey}.${tok}`);
+    expanded.push(`${fieldKey}.${validToken}`);
   }
   return expanded;
 }
