@@ -1,4 +1,6 @@
 import type { Field, Filter } from '@directus/types';
+import { createDescribeHop } from './describeHop';
+import { splitPathSegments } from './resolveRelationalPath';
 import { resolveTranslationsCollection } from './resolveTranslationsCollection';
 
 /**
@@ -81,14 +83,30 @@ function buildNestedFieldCondition(fieldPath: string, operator: string, value: u
     .reduceRight<Record<string, unknown>>((acc, part) => ({ [part]: acc }), terminalCondition) as Filter;
 }
 
+/**
+ * Type of the field a dotted path ends on, walking one relation per segment.
+ *
+ * Traversal is delegated to `createDescribeHop`, the same schema walker the
+ * query and render sides use, because `related_collection` is not always the
+ * collection the path descends into: an o2m/m2m relation row lives on the
+ * child (`place_name.ghost_community` with `meta.one_field = 'place_names'`),
+ * so its `related_collection` points back at the parent. A self-relation
+ * (`location.parent.parent.*`) legitimately stays on the same collection.
+ * Getting this wrong leaves the type unknown, and an unknown type used to be
+ * searched with `_icontains` — which Directus rejects on non-text columns with
+ * a 400 that takes down the whole list request.
+ */
 function getFieldMetadataForPath(
   collection: string,
   fieldPath: string,
   fieldsStore: FieldsStoreLike,
   relationsStore?: RelationsStoreLike
 ): Field | null {
-  const parts = fieldPath.split('.');
-  let currentCollection: string | null = collection;
+  if (!relationsStore) return null;
+
+  const describeHop = createDescribeHop(fieldsStore, relationsStore);
+  const parts = splitPathSegments(fieldPath);
+  let currentCollection: string = collection;
 
   for (let index = 0; index < parts.length; index++) {
     const part = parts[index]!;
@@ -96,13 +114,9 @@ function getFieldMetadataForPath(
 
     if (!field) return null;
     if (index === parts.length - 1) return field;
-    if (!relationsStore) return null;
 
-    const relations = relationsStore.getRelationsForField(currentCollection!, part) ?? [];
-    const relation = relations[0];
-    const relatedCollection = relation?.related_collection || relation?.collection;
-
-    if (!relatedCollection || relatedCollection === currentCollection) return null;
+    const relatedCollection = describeHop(currentCollection, part).relatedCollection;
+    if (!relatedCollection) return null;
     currentCollection = relatedCollection;
   }
 
@@ -220,8 +234,13 @@ function buildClausesForSearchValue(args: BuildSearchFilterArgs, searchValue: st
         } else if (nestedFieldMeta?.type === 'integer' && searchIsInteger) {
           conditions.push(buildNestedFieldCondition(actualFieldKey, '_eq', searchAsInteger));
         } else if (
-          !nestedFieldMeta ||
-          SEARCHABLE_TEXT_TYPES.includes(nestedFieldMeta.type as (typeof SEARCHABLE_TEXT_TYPES)[number])
+          // Unresolved types are skipped rather than searched: `_icontains` on
+          // a non-text column is rejected with a 400 that fails the entire
+          // list request, while skipping only narrows the search.
+          nestedFieldMeta &&
+          SEARCHABLE_TEXT_TYPES.includes(
+            nestedFieldMeta.type as (typeof SEARCHABLE_TEXT_TYPES)[number]
+          )
         ) {
           conditions.push(buildNestedFieldCondition(actualFieldKey, '_icontains', searchValue));
         }

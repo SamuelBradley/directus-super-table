@@ -7,10 +7,11 @@ import type { DescribeHop, HopInfo } from './resolveRelationalPath';
  */
 
 interface FieldsStoreLike {
+  // `undefined` because Directus' fields store can miss instead of returning null.
   getField: (
     collection: string,
     field: string
-  ) => { meta?: { special?: string[] | null } | null } | null;
+  ) => { meta?: { special?: string[] | null } | null } | null | undefined;
 }
 
 interface RelationLike {

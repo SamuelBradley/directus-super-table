@@ -195,7 +195,10 @@ describe('buildSearchFilter — characterization (current behavior)', () => {
     });
   });
 
-  it('handles dot-notation for non-translation relations as nested _icontains filters', () => {
+  it('skips dot-notation relations whose terminal type is unknown instead of risking a 400', () => {
+    // Directus rejects `_icontains` on non-text columns with a 400 that fails
+    // the whole list request, so an unresolvable type must not be searched.
+    // Once stores are hydrated the path resolves and is searched normally.
     const result = buildSearchFilter({
       query: 'Berg',
       visibleFields: ['author.email'],
@@ -204,15 +207,7 @@ describe('buildSearchFilter — characterization (current behavior)', () => {
       fieldsStore: fieldsStore({}),
     });
 
-    expect(result).toEqual({
-      _or: [
-        {
-          author: {
-            email: { _icontains: 'Berg' },
-          },
-        },
-      ],
-    });
+    expect(result).toBeNull();
   });
 
   it('tokenizes direct-user relation search so name parts can match different nested fields', () => {
@@ -488,6 +483,79 @@ describe('buildSearchFilter — characterization (current behavior)', () => {
         },
       ],
     });
+  });
+
+  it('types nested columns reached through an o2m and skips non-text ones', () => {
+    // The o2m relation row lives on the child and points back at the parent,
+    // so `related_collection` alone cannot resolve the path (live ghost_community).
+    const placeNames = field({ field: 'place_names', type: 'alias', meta: { special: ['o2m'] } as any });
+    const childRelation = {
+      collection: 'place_name',
+      field: 'ghost_community',
+      related_collection: 'ghost_community',
+      meta: { one_field: 'place_names' },
+    };
+
+    const result = buildSearchFilter({
+      query: 'kudar',
+      visibleFields: ['place_names.place_name', 'place_names.is_preferred'],
+      fieldsInCollection: [placeNames],
+      collection: 'ghost_community',
+      fieldsStore: fieldsStore({
+        ghost_community: { place_names: placeNames },
+        place_name: {
+          place_name: field({ field: 'place_name', type: 'string' }),
+          is_preferred: field({ field: 'is_preferred', type: 'boolean' }),
+        },
+      }),
+      relationsStore: relationsStore({ 'ghost_community.place_names': [childRelation] }),
+    });
+
+    expect(result).toEqual({ _or: [{ place_names: { place_name: { _icontains: 'kudar' } } }] });
+  });
+
+  it('keeps walking through self-relations and drops non-text terminals', () => {
+    const location = field({ field: 'location', type: 'integer', meta: { special: ['m2o'] } as any });
+    const parent = field({ field: 'parent', type: 'integer', meta: { special: ['m2o'] } as any });
+    const relations = {
+      'ghost_community.location': [
+        { collection: 'ghost_community', field: 'location', related_collection: 'location' },
+      ],
+      'location.parent': [{ collection: 'location', field: 'parent', related_collection: 'location' }],
+    };
+
+    const result = buildSearchFilter({
+      query: 'kudar',
+      visibleFields: ['location.parent.parent.name', 'location.parent.longitude'],
+      fieldsInCollection: [location],
+      collection: 'ghost_community',
+      fieldsStore: fieldsStore({
+        ghost_community: { location },
+        location: {
+          parent,
+          name: field({ field: 'name', type: 'string' }),
+          longitude: field({ field: 'longitude', type: 'float' }),
+        },
+      }),
+      relationsStore: relationsStore(relations),
+    });
+
+    expect(result).toEqual({
+      _or: [{ location: { parent: { parent: { name: { _icontains: 'kudar' } } } } }],
+    });
+  });
+
+  it('skips dotted paths whose terminal field type cannot be resolved', () => {
+    const result = buildSearchFilter({
+      query: 'kudar',
+      visibleFields: ['source_id.title'],
+      fieldsInCollection: [],
+      collection: 'ghost_community_sources',
+      fieldsStore: fieldsStore({}),
+      relationsStore: relationsStore({}),
+    });
+
+    expect(result).toBeNull();
   });
 
   it('skips control fields such as the custom save as copy helper field', () => {
